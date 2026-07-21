@@ -17,10 +17,10 @@ from datetime import datetime
 from typing import Optional, Tuple, List
 
 # ==========================================
-# ЗАЩИТА TERMUX ОТ СНА (ФОНОВАЯ РАБОТА)
+# (УБРАНО) Защита Termux от сна - на сервере это вызывает ошибки
 # ==========================================
-os.system("termux-wake-lock > /dev/null 2>&1")
-os.system(f"{sys.executable} -m pip install -U pyTelegramBotAPI requests curl_cffi --quiet")
+# os.system("termux-wake-lock > /dev/null 2>&1")
+# os.system(f"{sys.executable} -m pip install -U pyTelegramBotAPI requests curl_cffi --quiet")
 
 import telebot
 from telebot import types
@@ -39,7 +39,7 @@ TOKEN = os.environ.get('BOT_TOKEN', '8911310005:AAGInVUK4cUiRITnuGzJKoSxPFZ1kcUC
 MY_ID = int(os.environ.get('MY_ID', '7294012594'))
 DB_PATH = 'users.db'
 
-# ТОТ САМЫЙ КЛЮЧ OPENROUTER
+# ТОТ САМЫЙ КЛЮЧ OPENROUTER (ВНИМАНИЕ: лучше потом заменить в целях безопасности)
 OPENROUTER_API_KEY = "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"
 
 FREE_ATTEMPTS = 10
@@ -235,6 +235,18 @@ def check_username_web(username: str, use_proxy=False) -> Tuple[Optional[bool], 
 # ==========================================
 # OPENROUTER ИИ И ГЕНЕРАТОРЫ 
 # ==========================================
+
+# ДОБАВЛЕНА ВОТ ЭТА ФУНКЦИЯ ДЛЯ ПОИСКА ПО МАСКЕ!
+def generate_from_mask(mask: str) -> str:
+    res = ""
+    chars = string.ascii_lowercase + string.digits
+    for char in mask:
+        if char == '?':
+            res += random.choice(chars)
+        else:
+            res += char
+    return res
+
 def generate_smart_nick(settings: dict) -> str:
     min_l = max(5, settings.get('min_len', 6))
     max_l = min(10, settings.get('max_len', 6))
@@ -596,7 +608,8 @@ def search_by_mask_thread(uid: int, mask: str, count: int, msg_id: int):
         try: bot.edit_message_text(msg_base[:4000], uid, msg_id, parse_mode='HTML', disable_web_page_preview=True)
         except: pass
         if free_nicks: threading.Thread(target=animated_ai_evaluation, args=(uid, msg_id, free_nicks[0], msg_base), daemon=True).start()
-    except Exception:
+    except Exception as e:
+        logger.error(f"Search by mask error: {e}")
         restore_attempt(uid)
         try: bot.edit_message_text(f"⨯ <b>СИСТЕМНЫЙ СБОЙ</b>\n⏤\nПроизошла ошибка связи.", uid, msg_id, parse_mode='HTML')
         except: pass
