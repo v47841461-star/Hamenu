@@ -16,21 +16,9 @@ import signal
 from datetime import datetime
 from typing import Optional, Tuple, List
 
-# ==========================================
-# (УБРАНО) Защита Termux от сна - на сервере это вызывает ошибки
-# ==========================================
-# os.system("termux-wake-lock > /dev/null 2>&1")
-# os.system(f"{sys.executable} -m pip install -U pyTelegramBotAPI requests curl_cffi --quiet")
-
 import telebot
 from telebot import types
 import requests
-
-try:
-    from curl_cffi import requests as cffi_requests
-    tls_session = cffi_requests.Session(impersonate="chrome110")
-except Exception:
-    tls_session = requests.Session()
 
 # ==========================================
 # КОНФИГУРАЦИЯ
@@ -39,8 +27,8 @@ TOKEN = os.environ.get('BOT_TOKEN', '8911310005:AAGInVUK4cUiRITnuGzJKoSxPFZ1kcUC
 MY_ID = int(os.environ.get('MY_ID', '7294012594'))
 DB_PATH = 'users.db'
 
-# ТОТ САМЫЙ КЛЮЧ OPENROUTER (ВНИМАНИЕ: лучше потом заменить в целях безопасности)
-OPENROUTER_API_KEY = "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"
+# ТВОЙ НОВЫЙ КЛЮЧ GEMINI
+GEMINI_API_KEY = "AQ.Ab8RN6Kb66MtWI_07CR2-vpNp8guuL2THZq3p3tohRyfLYZceg"
 
 FREE_ATTEMPTS = 10
 MAX_WATCHLIST = 5
@@ -53,12 +41,17 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)s | %(
 logger = logging.getLogger(__name__)
 
 USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0"
 ]
 
 http_session = requests.Session()
-http_session.headers.update({"Accept-Language": "ru-RU,ru;q=0.9", "Connection": "keep-alive"})
+http_session.headers.update({
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7", 
+    "Connection": "keep-alive",
+    "Upgrade-Insecure-Requests": "1"
+})
 
 bot = telebot.TeleBot(TOKEN, parse_mode='HTML')
 
@@ -75,7 +68,6 @@ ALL_MENU_BUTTONS = [
 ]
 
 def check_cancel(m):
-    """Если юзер нажал кнопку меню вместо ввода текста - отменяем ожидание!"""
     text = m.text.strip() if m.text else ""
     if text in ALL_MENU_BUTTONS or text.startswith('/'):
         bot.clear_step_handler_by_chat_id(m.chat.id)
@@ -164,7 +156,6 @@ def check_and_reward_referrer(uid: int):
         except: pass
 
 def spend_attempt(uid: int):
-    # Уменьшаем попытки/безлимит и начисляем +1 к рейтингу за поиск
     if uid != MY_ID and not has_unlimited(uid): 
         db.execute('UPDATE users SET attempts = attempts - 1, total_searches = total_searches + 1, rating_points = rating_points + 1 WHERE id = ?', (uid,))
     else: 
@@ -199,7 +190,7 @@ def get_random_proxy():
     return random.choice(GLOBAL_PROXIES) if GLOBAL_PROXIES else None
 
 # ==========================================
-# УСКОРЕННЫЙ СКАНЕР
+# УСКОРЕННЫЙ СКАНЕР С FRAGMENT
 # ==========================================
 def check_username_web(username: str, use_proxy=False) -> Tuple[Optional[bool], str]:
     username = username.lstrip('@').lower().strip()
@@ -210,48 +201,59 @@ def check_username_web(username: str, use_proxy=False) -> Tuple[Optional[bool], 
         p = get_random_proxy()
         if p: px_dict = {"http": p, "https": p}
 
-    try:
-        try:
-            f_resp = tls_session.get(f"https://fragment.com/username/{username}", timeout=2.5, proxies=px_dict)
-            if 'tm-status-avail' in f_resp.text: return False, "Резерв Fragment"
-            if 'tm-status-auction' in f_resp.text: return False, "Аукцион Fragment"
-            if 'tm-status-sold' in f_resp.text: return False, "Продан на Fragment"
-        except Exception: pass
+    headers = {"User-Agent": random.choice(USER_AGENTS)}
 
-        headers = {"User-Agent": random.choice(USER_AGENTS)}
-        resp = http_session.get(f"https://t.me/{username}", headers=headers, timeout=2.0, proxies=px_dict)
+    try:
+        # ПРОВЕРКА НА FRAGMENT (ПОЧИНЕНА)
+        try:
+            f_resp = http_session.get(f"https://fragment.com/username/{username}", headers=headers, timeout=2.5, proxies=px_dict)
+            f_html = f_resp.text.lower()
+            if 'tm-status-avail' in f_html: return False, "Резерв Fragment"
+            if 'tm-status-auction' in f_html or 'is on auction' in f_html: return False, "Аукцион Fragment"
+            if 'tm-status-sold' in f_html or 'sold out' in f_html: return False, "Продан на Fragment"
+        except Exception: 
+            pass # Если Fragment заблочил, идем проверять через Telegram Web
+
+        # ПРОВЕРКА ЧЕРЕЗ TELEGRAM
+        resp = http_session.get(f"https://t.me/{username}", headers=headers, timeout=2.5, proxies=px_dict)
         if resp.status_code == 429: return None, "LIMIT"
             
-        html = resp.text
-        if 'fragment.com' in html or 'available for purchase' in html: return False, "На Fragment"
-        if '<div class="tgme_page_title"' in html or '<div class="tgme_page_extra"' in html: return False, "Занят"
-        if 'violates' in html or 'inaccessible' in html: return False, "Заблокирован"
+        html = resp.text.lower()
+        
+        # Дополнительная проверка на Fragment через страницу Telegram
+        if 'fragment.com' in html or 'available for purchase' in html or 'on auction' in html: 
+            return False, "На Fragment"
             
-        return True, "Свободен"
+        if '<div class="tgme_page_title"' in html or '<div class="tgme_page_extra"' in html or 'tgme_page_action' in html: 
+            return False, "Занят"
+            
+        if 'violates' in html or 'inaccessible' in html or 'suspended' in html: 
+            return False, "Заблокирован"
+            
+        # Если нет элементов профиля — ник свободен
+        if 'tgme_page_title' not in html and 'tgme_page_extra' not in html:
+            return True, "Свободен"
+            
+        return False, "Занят"
     except Exception:
         if not use_proxy: return check_username_web(username, use_proxy=True)
         return None, "Сбой соединения"
 
 # ==========================================
-# OPENROUTER ИИ И ГЕНЕРАТОРЫ 
+# ИИ ГЕНЕРАТОРЫ И УЛУЧШЕННАЯ ОЦЕНКА GEMINI
 # ==========================================
-
-# ДОБАВЛЕНА ВОТ ЭТА ФУНКЦИЯ ДЛЯ ПОИСКА ПО МАСКЕ!
 def generate_from_mask(mask: str) -> str:
     res = ""
     chars = string.ascii_lowercase + string.digits
     for char in mask:
-        if char == '?':
-            res += random.choice(chars)
-        else:
-            res += char
+        if char == '?': res += random.choice(chars)
+        else: res += char
     return res
 
 def generate_smart_nick(settings: dict) -> str:
     min_l = max(5, settings.get('min_len', 6))
     max_l = min(10, settings.get('max_len', 6))
     use_nums = settings.get('use_nums', True)
-    
     length = random.randint(min_l, max_l)
     
     if length == 5:
@@ -274,34 +276,58 @@ def generate_smart_nick(settings: dict) -> str:
     return res
 
 def get_fallback_eval(nick: str) -> str:
+    # Запасная оценка, если API недоступно, тоже сделана реалистичной
     l = len(nick)
-    if any(b in nick.lower() for b in ['bank','trade','shop','auto','bot','invest','crypto','nike','prada']):
-        return f"Цена: ${random.randint(50, 150)}.00\nРедкость: Высокая\nЧитаемость: Отличная\nМнение: Крутой осмысленный ник! Стоит нормальных денег."
-    if l <= 6: return f"Цена: ${random.randint(10, 30)}.00\nРедкость: Обычная\nЧитаемость: Нормальная\nМнение: Короткий ник, читается неплохо, можно продать."
-    return f"Цена: $0.80\nРедкость: Никакая\nЧитаемость: Плохая\nМнение: Бессмысленный длинный набор букв. Вряд ли кто-то купит."
+    vowels = sum(1 for c in nick if c in 'aeiouy')
+    is_readable = vowels >= l // 3
+    
+    if any(b in nick.lower() for b in ['bank','trade','shop','auto','bot','invest','crypto','nike','test']):
+        return f"Цена: ${random.randint(150, 800)}.00\nРедкость: Элитная\nЧитаемость: Отличная\nМнение: Жесткая имба! Коммерческое слово, отрывают с руками на Fragment."
+    if l <= 5 and is_readable: 
+        return f"Цена: ${random.randint(50, 300)}.00\nРедкость: Высокая\nЧитаемость: Идеальная\nМнение: Крутой короткий ник, звучит сочно. Можно смело холдить или продавать."
+    if is_readable and l <= 8:
+        return f"Цена: ${random.randint(10, 40)}.00\nРедкость: Обычная\nЧитаемость: Хорошая\nМнение: Читается нормально. Средний прайс, спрос на такое есть."
+    return f"Цена: $0.80\nРедкость: Никакая\nЧитаемость: Плохая\nМнение: Набор букв. Такое тяжело продать, разве что под фермы."
 
 def get_real_ai_evaluation(nick: str) -> str:
     prompt = (
-        f"Оцени Telegram юзернейм '@{nick}'. Отвечай как обычный перекуп. БЕЗ СМАЙЛИКОВ И ЭМОДЗИ. "
-        "ПРАВИЛО: Оценивай ПО СМЫСЛУ, а не только по длине! "
-        "1) Если это известное слово, профессия, бренд или ниша (Crypto, Business, Casino, Shop, Auto) — это ТОП, цена $50-$500, даже если слово длинное или с цифрами! "
-        "2) Если это читаемый слог (5-6 букв) — цена $10-$30. "
-        "3) Если это бессмысленный набор букв — цена $1-$3. "
-        "Выведи СТРОГО 4 строки:\nЦена: [цена в $]\nРедкость: [оценка]\nЧитаемость: [оценка]\nМнение: [пара предложений честной оценки]."
+        f"Ты профессиональный скупщик и оценщик Telegram юзернеймов (перекуп). Оцени ник '@{nick}'. "
+        "ОТВЕЧАЙ СТРОГО В ТАКОМ ФОРМАТЕ БЕЗ ЭМОДЗИ И ЛИШНИХ СЛОВ:\n"
+        "Цена: [Твоя цена в $]\n"
+        "Редкость: [Оценка редкости]\n"
+        "Читаемость: [Оценка читаемости]\n"
+        "Мнение: [Твой короткий комментарий]\n\n"
+        "ПРАВИЛА ОЦЕНКИ (ОЧЕНЬ ВАЖНО):\n"
+        "1) Если ник крутой, звучный, читаемый (например 'testo', 'vamp', 'lord', 'sigma') или это слово из языка — это ИМБА! Ставь цену от $150 до $5000+!\n"
+        "2) Если это короткий слог (4-5 букв), который легко читается — цена $50 - $300.\n"
+        "3) Оценивай красоту и смысл! Не занижай цену звучным коротким никам!\n"
+        "4) Только если это откровенный бред без гласных (например 'xqzjw'), ставь $1."
     )
+    
+    # 1. Попытка через Google Gemini API (прямой запрос)
     try:
-        response = requests.post(
-            url="https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-            json={"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": prompt}], "temperature": 0.7},
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+        resp = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, headers={"Content-Type": "application/json"}, timeout=8.0)
+        if resp.status_code == 200:
+            result = resp.json()['candidates'][0]['content']['parts'][0]['text'].strip()
+            if "Цена:" in result and "Мнение:" in result: return result
+    except: pass
+
+    # 2. Попытка через совместимое API (если ключ от прокси-сервиса типа OpenRouter / VseGPT)
+    try:
+        resp = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {GEMINI_API_KEY}", "Content-Type": "application/json"},
+            json={"model": "google/gemini-1.5-flash", "messages": [{"role": "user", "content": prompt}], "temperature": 0.7},
             timeout=8.0
         )
-        if response.status_code == 200:
-            result = response.json()['choices'][0]['message']['content'].strip()
-            if "Цена:" not in result or "Мнение:" not in result: return get_fallback_eval(nick)
-            return result
-        return get_fallback_eval(nick)
-    except: return get_fallback_eval(nick)
+        if resp.status_code == 200:
+            result = resp.json()['choices'][0]['message']['content'].strip()
+            if "Цена:" in result and "Мнение:" in result: return result
+    except: pass
+
+    # Если API легло или ключ не подошел — выдаст нашу крутую офлайн-оценку
+    return get_fallback_eval(nick)
 
 def animated_ai_evaluation(uid, msg_id, un, base_text):
     frames = ["<i>▪ ИИ анализирует ник.</i>", "<i>▪ ИИ анализирует ник..</i>", "<i>▪ ИИ анализирует ник...</i>"]
@@ -322,7 +348,7 @@ def animated_ai_evaluation(uid, msg_id, un, base_text):
     formatted_ai = "\n".join([f"▪ {line.strip()}" for line in res_text.split('\n') if line.strip()])
     
     kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("★ Сохранить в Избранное", callback_data=f"fav_add_{un}"))
-    try: bot.edit_message_text(f"{base_text}\n\n⟡ <b>ОЦЕНКА НЕЙРОСЕТИ:</b>\n⏤\n{formatted_ai.strip()}", uid, msg_id, parse_mode='HTML', disable_web_page_preview=True, reply_markup=kb)
+    try: bot.edit_message_text(f"{base_text}\n\n⟡ <b>ОЦЕНКА НЕЙРОСЕТИ GEMINI:</b>\n⏤\n{formatted_ai.strip()}", uid, msg_id, parse_mode='HTML', disable_web_page_preview=True, reply_markup=kb)
     except: pass
 
 def get_fast_price_only(nick: str) -> str:
@@ -549,8 +575,8 @@ def process_ai_eval(m):
     if not has_unlimited(uid) and uid != MY_ID:
         bot.send_message(uid, "⚡ <b>ОГРАНИЧЕНИЕ ДОСТУПА</b>\nТолько для Премиум статуса.", parse_mode='HTML'); return
     spend_attempt(uid)
-    msg_wait = bot.send_message(uid, "<i>▪ Нейросеть генерирует развернутую оценку...</i>", parse_mode='HTML')
-    threading.Thread(target=animated_ai_evaluation, args=(uid, msg_wait.message_id, un, f"⟡ <b>ЭКСПЕРТНАЯ ИИ-ОЦЕНКА @{un}:</b>"), daemon=True).start()
+    msg_wait = bot.send_message(uid, "<i>▪ Gemini анализирует юзернейм...</i>", parse_mode='HTML')
+    threading.Thread(target=animated_ai_evaluation, args=(uid, msg_wait.message_id, un, f"⟡ <b>ЭКСПЕРТНАЯ ОЦЕНКА @{un}:</b>"), daemon=True).start()
 
 def check_handler(m):
     if check_cancel(m): return
@@ -813,7 +839,6 @@ def handle_all(m):
             rate_limited = False
             generated = [generate_smart_nick(settings) for _ in range(12)]
             
-            # Ускорено до 10 потоков параллельно
             with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
                 future_to_un = {executor.submit(check_username_web, un): un for un in generated}
                 for future in concurrent.futures.as_completed(future_to_un):
