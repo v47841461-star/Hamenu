@@ -1,10 +1,4 @@
-import os
-import shutil
 
-if os.path.exists("users_import.db"):
-    # Переносим данные из импортированной базы
-    shutil.copyfile("users_import.db", "users.db")
-    os.remove("users_import.db")
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
