@@ -74,7 +74,7 @@ PROVIDERS: dict[str, dict[str, str]] = {
     "anthropic": {"title": "Anthropic", "base": "https://api.anthropic.com", "default_model": "claude-sonnet-4-5", "kind": "anthropic"},
     "gemini": {"title": "Google Gemini", "base": "https://generativelanguage.googleapis.com/v1beta", "default_model": "gemini-2.5-flash", "kind": "gemini"},
     "openrouter": {"title": "OpenRouter", "base": "https://openrouter.ai/api/v1", "default_model": "openai/gpt-4.1-mini", "kind": "openai"},
-    "custom": {"title": "Свой API / шлюз", "base": "", "default_model": "", "kind": "openai"},
+    "custom": {"title": "Свой API / шлюз", "base": "https://gapi.basisweb.ru/v1", "default_model": "gpt-6.2-astra", "kind": "openai"},
 }
 
 
