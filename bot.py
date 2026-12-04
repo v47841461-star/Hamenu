@@ -384,7 +384,7 @@ async def call_anthropic(cfg: dict[str, str], model: str, history: list[dict[str
         content.append({"type": "image", "source": {"type": "base64", "media_type": image["mime"], "data": image["data"]}})
     messages.append({"role": "user", "content": content if images else user_text})
     base = cfg["base_url"].rstrip("/")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20), trust_env=True) as client:
         r = await client.post(f"{base}/v1/messages", headers={"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01", "Content-Type": "application/json"}, json={"model": model, "max_tokens": 4096, "system": "Ты полезный ИИ-ассистент. Отвечай на языке пользователя. Анализируй приложенные файлы.", "messages": messages})
         if r.is_error:
             raise RuntimeError(f"Anthropic API вернул {r.status_code}: {r.text[:700]}")
@@ -405,7 +405,7 @@ async def call_gemini(cfg: dict[str, str], model: str, history: list[dict[str, A
     contents.append({"role": "user", "parts": parts})
     base = cfg["base_url"].rstrip("/")
     url = f"{base}/models/{model}:generateContent"
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20), trust_env=True) as client:
         r = await client.post(url, headers={"x-goog-api-key": cfg["api_key"], "Content-Type": "application/json"}, json={"systemInstruction": {"parts": [{"text": "Ты полезный ИИ-ассистент. Отвечай на языке пользователя и анализируй приложенные файлы."}]}, "contents": contents, "generationConfig": {"maxOutputTokens": 4096}})
         if r.is_error:
             raise RuntimeError(f"Gemini API вернул {r.status_code}: {r.text[:700]}")
