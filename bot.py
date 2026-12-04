@@ -29,9 +29,13 @@ load_dotenv()
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
-DB_PATH = Path(os.getenv("DATABASE_PATH", str(ROOT / "nexa_ai.sqlite3")))
+DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "nexa_ai.sqlite3")))
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-WEBAPP_URL = (os.getenv("WEBAPP_URL", "").strip() or "https://bot-1784633652-7413-ososs.bothost.tech")
+HOSTED_DOMAIN = os.getenv("DOMAIN", "bot-1784633652-7413-ososs.bothost.tech").strip()
+HOSTED_DOMAIN = HOSTED_DOMAIN.removeprefix("https://").removeprefix("http://").strip("/")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip() or f"https://{HOSTED_DOMAIN}"
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "3000"))
 MAX_FILE_BYTES = int(os.getenv("MAX_FILE_MB", "8")) * 1024 * 1024
@@ -49,7 +53,7 @@ def load_fernet() -> Fernet:
             return Fernet(secret.encode())
         except Exception as exc:
             raise RuntimeError("APP_SECRET должен быть корректным ключом Fernet. Создайте его командой: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"") from exc
-    secret_file = ROOT / ".app_secret"
+    secret_file = DATA_DIR / ".app_secret"
     if secret_file.exists():
         return Fernet(secret_file.read_bytes().strip())
     key = Fernet.generate_key()
