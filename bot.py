@@ -220,11 +220,14 @@ def telegram_user_from_init_data(init_data: str) -> str:
 
 
 async def get_user(request: Request) -> str:
-    # Validate Telegram initData when the Mini App supplies it.
+    # Prefer Telegram identity, but never block browser / WebView use if initData
+    # is missing, expired, or unavailable. In that case use the isolated browser session.
     init_data = request.headers.get("x-telegram-init-data", "").strip()
     if init_data:
-        return telegram_user_from_init_data(init_data)
-    # Otherwise use the encrypted anonymous browser session assigned by middleware.
+        try:
+            return telegram_user_from_init_data(init_data)
+        except HTTPException as exc:
+            log.info("Telegram initData unavailable/invalid; using browser session: %s", exc.detail)
     browser_user_id = getattr(request.state, "browser_user_id", "")
     if browser_user_id:
         return browser_user_id
@@ -494,18 +497,17 @@ async def browser_session_middleware(request: Request, call_next):
     # Telegram users keep cryptographic initData authentication.
     # Plain browsers / WebViews get their own encrypted anonymous session.
     set_cookie = False
-    if not request.headers.get("x-telegram-init-data", "").strip():
-        cookie_value = request.cookies.get("nexa_browser_session", "")
-        browser_user_id = ""
-        if cookie_value:
-            try:
-                browser_user_id = cipher.decrypt(cookie_value.encode(), ttl=60 * 60 * 24 * 365).decode()
-            except (InvalidToken, ValueError, UnicodeDecodeError):
-                browser_user_id = ""
-        if not browser_user_id:
-            browser_user_id = "browser:" + secrets.token_urlsafe(24)
-            set_cookie = True
-        request.state.browser_user_id = browser_user_id
+    cookie_value = request.cookies.get("nexa_browser_session", "")
+    browser_user_id = ""
+    if cookie_value:
+        try:
+            browser_user_id = cipher.decrypt(cookie_value.encode(), ttl=60 * 60 * 24 * 365).decode()
+        except (InvalidToken, ValueError, UnicodeDecodeError):
+            browser_user_id = ""
+    if not browser_user_id:
+        browser_user_id = "browser:" + secrets.token_urlsafe(24)
+        set_cookie = True
+    request.state.browser_user_id = browser_user_id
     response = await call_next(request)
     if set_cookie:
         encrypted = cipher.encrypt(request.state.browser_user_id.encode()).decode()
