@@ -74,7 +74,7 @@ PROVIDERS: dict[str, dict[str, str]] = {
     "anthropic": {"title": "Anthropic", "base": "https://api.anthropic.com", "default_model": "claude-sonnet-4-5", "kind": "anthropic"},
     "gemini": {"title": "Google Gemini", "base": "https://generativelanguage.googleapis.com/v1beta", "default_model": "gemini-2.5-flash", "kind": "gemini"},
     "openrouter": {"title": "OpenRouter", "base": "https://openrouter.ai/api/v1", "default_model": "openai/gpt-4.1-mini", "kind": "openai"},
-    "custom": {"title": "Совместимый API", "base": "https://api.example.com/v1", "default_model": "", "kind": "openai"},
+    "custom": {"title": "Свой API / шлюз", "base": "", "default_model": "", "kind": "openai"},
 }
 
 
@@ -243,8 +243,12 @@ def choose_provider_base(provider: str, custom: str) -> str:
     if provider not in PROVIDERS:
         raise HTTPException(400, "Неизвестный провайдер")
     base = custom.strip() or PROVIDERS[provider]["base"]
+    if provider == "custom" and not base:
+        raise HTTPException(400, "Укажите Base URL вашего API-шлюза. Адрес нельзя безопасно угадать.")
     if not base.startswith("https://"):
         raise HTTPException(400, "API URL должен начинаться с https://")
+    if "?" in base or "#" in base:
+        raise HTTPException(400, "В Base URL не должно быть query-параметров или #fragment.")
     return base.rstrip("/")
 
 
@@ -252,7 +256,7 @@ async def provider_models(provider: str, cfg: dict[str, str]) -> list[dict[str, 
     key = cfg["api_key"]
     base = cfg["base_url"]
     timeout = httpx.Timeout(20.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=True) as client:
         if provider in ("openai", "openrouter", "custom"):
             url = f"{base}/models"
             # OpenRouter can expose text, image, audio and other modality catalogs.
@@ -351,7 +355,7 @@ async def call_openai_compatible(cfg: dict[str, str], model: str, history: list[
     for image in images:
         parts.append({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['data']}"}})
     messages.append({"role": "user", "content": parts if images else user_text})
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20), trust_env=True) as client:
         r = await client.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}, json={"model": model, "messages": messages, "max_tokens": 4096})
         if r.is_error:
             raise RuntimeError(f"API вернул {r.status_code}: {r.text[:700]}")
