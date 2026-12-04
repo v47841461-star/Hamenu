@@ -33,7 +33,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "nexa_ai.sqlite3")))
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-HOSTED_DOMAIN = os.getenv("DOMAIN", "bot-1784633652-7413-ososs.bothost.tech").strip()
+HOSTED_DOMAIN = os.getenv("DOMAIN", "").strip() or "bot-1784633652-7413-ososs.bothost.tech"
 HOSTED_DOMAIN = HOSTED_DOMAIN.removeprefix("https://").removeprefix("http://").strip("/")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip() or f"https://{HOSTED_DOMAIN}"
 HOST = os.getenv("HOST", "0.0.0.0")
