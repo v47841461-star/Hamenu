@@ -220,11 +220,15 @@ def telegram_user_from_init_data(init_data: str) -> str:
 
 
 async def get_user(request: Request) -> str:
-    if BOT_TOKEN:
-        init_data = request.headers.get("x-telegram-init-data", "")
+    # Validate Telegram initData when the Mini App supplies it.
+    init_data = request.headers.get("x-telegram-init-data", "").strip()
+    if init_data:
         return telegram_user_from_init_data(init_data)
-    # Local-only fallback. Set BOT_TOKEN before deploying publicly.
-    return request.headers.get("x-dev-user", "local-user")[:80]
+    # Otherwise use the encrypted anonymous browser session assigned by middleware.
+    browser_user_id = getattr(request.state, "browser_user_id", "")
+    if browser_user_id:
+        return browser_user_id
+    raise HTTPException(401, "Не удалось создать браузерную сессию. Разрешите cookies и обновите страницу.")
 
 
 def get_config(user_id: str, provider: str) -> dict[str, str] | None:
@@ -483,6 +487,36 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="NEXA AI", version="1.0.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def browser_session_middleware(request: Request, call_next):
+    # Telegram users keep cryptographic initData authentication.
+    # Plain browsers / WebViews get their own encrypted anonymous session.
+    set_cookie = False
+    if not request.headers.get("x-telegram-init-data", "").strip():
+        cookie_value = request.cookies.get("nexa_browser_session", "")
+        browser_user_id = ""
+        if cookie_value:
+            try:
+                browser_user_id = cipher.decrypt(cookie_value.encode(), ttl=60 * 60 * 24 * 365).decode()
+            except (InvalidToken, ValueError, UnicodeDecodeError):
+                browser_user_id = ""
+        if not browser_user_id:
+            browser_user_id = "browser:" + secrets.token_urlsafe(24)
+            set_cookie = True
+        request.state.browser_user_id = browser_user_id
+    response = await call_next(request)
+    if set_cookie:
+        encrypted = cipher.encrypt(request.state.browser_user_id.encode()).decode()
+        response.set_cookie(
+            "nexa_browser_session", encrypted,
+            max_age=60 * 60 * 24 * 365,
+            httponly=True, secure=True, samesite="none", path="/",
+        )
+    return response
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -508,7 +542,7 @@ async def api_config(request: Request, user_id: str = ""):
         selected = {"provider": pref["provider"], "model": pref["model"]}
     else:
         selected = {"provider": "openai", "model": PROVIDERS["openai"]["default_model"]}
-    return {"providers": PROVIDERS, "configs": configs, "selected": selected, "usage": dict(usage) if usage else {"input_tokens": 0, "output_tokens": 0, "requests": 0}, "auth_mode": "telegram" if BOT_TOKEN else "local-demo"}
+    return {"providers": PROVIDERS, "configs": configs, "selected": selected, "usage": dict(usage) if usage else {"input_tokens": 0, "output_tokens": 0, "requests": 0}, "auth_mode": "telegram+browser" if BOT_TOKEN else "browser"}
 
 
 @app.post("/api/config")
