@@ -138,6 +138,12 @@ def init_db() -> None:
             updated_at INTEGER NOT NULL
         );
         """)
+        # Migrate usage accounting without deleting existing counters.
+        usage_columns = {row[1] for row in con.execute("PRAGMA table_info(usage_totals)").fetchall()}
+        if "reported_cost_usd" not in usage_columns:
+            con.execute("ALTER TABLE usage_totals ADD COLUMN reported_cost_usd REAL NOT NULL DEFAULT 0")
+        if "unpriced_requests" not in usage_columns:
+            con.execute("ALTER TABLE usage_totals ADD COLUMN unpriced_requests INTEGER NOT NULL DEFAULT 0")
         # If the server restarted mid-task, make the job available to the worker again.
         con.execute("UPDATE agent_tasks SET status='queued' WHERE status='running'")
 
@@ -345,7 +351,14 @@ async def call_openai_compatible(cfg: dict[str, str], model: str, history: list[
     if isinstance(answer, list):
         answer = "\n".join(str(x.get("text", "")) for x in answer if isinstance(x, dict))
     usage = payload.get("usage", {}) or {}
-    return str(answer or "Модель вернула пустой ответ."), {"input": int(usage.get("prompt_tokens", 0)), "output": int(usage.get("completion_tokens", 0))}
+    result_usage = {"input": int(usage.get("prompt_tokens", 0)), "output": int(usage.get("completion_tokens", 0))}
+    reported_cost = usage.get("cost", payload.get("cost"))
+    if reported_cost is not None:
+        try:
+            result_usage["cost"] = float(reported_cost)
+        except (TypeError, ValueError):
+            pass
+    return str(answer or "Модель вернула пустой ответ."), result_usage
 
 
 async def call_anthropic(cfg: dict[str, str], model: str, history: list[dict[str, Any]], user_text: str, images: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
@@ -399,11 +412,25 @@ async def ask_model(provider: str, model: str, cfg: dict[str, str], history: lis
     return await call_openai_compatible(cfg, model, history, message, images)
 
 
-def add_usage(user_id: str, usage: dict[str, int]) -> None:
+def add_usage(user_id: str, usage: dict[str, Any]) -> dict[str, Any]:
+    reported_cost = usage.get("cost")
+    known_cost = reported_cost is not None
+    try:
+        reported_cost = max(0.0, float(reported_cost)) if known_cost else 0.0
+    except (TypeError, ValueError):
+        reported_cost = 0.0
+        known_cost = False
     with db() as con:
-        con.execute("""INSERT INTO usage_totals(user_id,input_tokens,output_tokens,requests) VALUES(?,?,?,1)
-        ON CONFLICT(user_id) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens, output_tokens=output_tokens+excluded.output_tokens, requests=requests+1""",
-        (user_id, usage.get("input", 0), usage.get("output", 0)))
+        con.execute("""INSERT INTO usage_totals(user_id,input_tokens,output_tokens,requests,reported_cost_usd,unpriced_requests)
+        VALUES(?,?,?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          input_tokens=input_tokens+excluded.input_tokens,
+          output_tokens=output_tokens+excluded.output_tokens,
+          requests=requests+1,
+          reported_cost_usd=reported_cost_usd+excluded.reported_cost_usd,
+          unpriced_requests=unpriced_requests+excluded.unpriced_requests""",
+        (user_id, usage.get("input", 0), usage.get("output", 0), 1, reported_cost, 0 if known_cost else 1))
+    return {"reported_cost_usd": reported_cost if known_cost else None, "cost_reported_by_provider": known_cost}
 
 
 def ensure_config(user_id: str, provider: str) -> dict[str, str]:
@@ -447,7 +474,7 @@ async def api_config(request: Request, user_id: str = ""):
     with db() as con:
         rows = con.execute("SELECT provider,base_url,model FROM provider_configs WHERE user_id=?", (uid,)).fetchall()
         pref = con.execute("SELECT provider,model FROM preferences WHERE user_id=?", (uid,)).fetchone()
-        usage = con.execute("SELECT input_tokens,output_tokens,requests FROM usage_totals WHERE user_id=?", (uid,)).fetchone()
+        usage = con.execute("SELECT input_tokens,output_tokens,requests,reported_cost_usd,unpriced_requests FROM usage_totals WHERE user_id=?", (uid,)).fetchone()
     configs = {r["provider"]: {"connected": True, "base_url": r["base_url"], "model": r["model"]} for r in rows}
     if pref:
         selected = {"provider": pref["provider"], "model": pref["model"]}
@@ -586,8 +613,8 @@ async def chat(body: ChatIn, request: Request):
     with db() as con:
         con.execute("INSERT INTO messages(chat_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)", (chat_id, uid, "assistant", answer, int(time.time())))
         con.execute("UPDATE chats SET updated_at=? WHERE id=?", (int(time.time()), chat_id))
-    add_usage(uid, usage)
-    return {"chat_id": chat_id, "answer": answer, "usage": usage, "files": file_names}
+    cost_info = add_usage(uid, usage)
+    return {"chat_id": chat_id, "answer": answer, "usage": usage, "cost": cost_info, "files": file_names}
 
 
 @app.post("/api/tasks")
@@ -654,6 +681,9 @@ async def task_worker() -> None:
                              "Исправь найденное и выдай пользователю итоговый результат. Не добавляй выдуманных действий.\n\nЗАДАЧА:\n" + task["prompt"] + "\n\nПЛАН:\n" + plan + "\n\nЧЕРНОВИК:\n" + result)
             final_result, usage3 = await ask_model(task["provider"], task["model"], cfg, [], review_prompt)
             usage = {"input": usage1.get("input", 0)+usage2.get("input", 0)+usage3.get("input", 0), "output": usage1.get("output", 0)+usage2.get("output", 0)+usage3.get("output", 0)}
+            known_costs = [x.get("cost") for x in (usage1, usage2, usage3) if x.get("cost") is not None]
+            if known_costs:
+                usage["cost"] = sum(float(x) for x in known_costs)
             add_usage(task["user_id"], usage)
             result = "ПЛАН\n" + plan + "\n\nИТОГ\n" + final_result
             state = "completed"
