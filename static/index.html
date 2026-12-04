@@ -291,9 +291,8 @@ button{touch-action:manipulation}
     let data; try{data=await r.json()}catch{data={}}
     if(!r.ok) {
       const detail=data.detail||data.error||`Ошибка ${r.status}`;
-      if(r.status===401 && /Откройте приложение через Telegram-бота|сессию Telegram/i.test(detail) && !telegramInitData()) {
-        throw new Error('Telegram не передал данные авторизации. Полностью закройте Mini App и откройте его кнопкой из чата бота, не через ссылку или браузер.');
-      }
+      // Never require Telegram for browser use. Show the actual server error
+      // instead of misleading users with a Telegram-only login instruction.
       throw new Error(detail);
     }
     return data;
