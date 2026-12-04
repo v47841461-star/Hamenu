@@ -144,6 +144,15 @@ def init_db() -> None:
             con.execute("ALTER TABLE usage_totals ADD COLUMN reported_cost_usd REAL NOT NULL DEFAULT 0")
         if "unpriced_requests" not in usage_columns:
             con.execute("ALTER TABLE usage_totals ADD COLUMN unpriced_requests INTEGER NOT NULL DEFAULT 0")
+        if "estimated_cost" not in usage_columns:
+            con.execute("ALTER TABLE usage_totals ADD COLUMN estimated_cost REAL NOT NULL DEFAULT 0")
+        if "estimated_requests" not in usage_columns:
+            con.execute("ALTER TABLE usage_totals ADD COLUMN estimated_requests INTEGER NOT NULL DEFAULT 0")
+        con.execute("""CREATE TABLE IF NOT EXISTS model_prices (
+            user_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+            input_per_token REAL NOT NULL, output_per_token REAL NOT NULL, updated_at INTEGER NOT NULL,
+            PRIMARY KEY(user_id,provider,model)
+        )""")
         # If the server restarted mid-task, make the job available to the worker again.
         con.execute("UPDATE agent_tasks SET status='queued' WHERE status='running'")
 
@@ -412,25 +421,40 @@ async def ask_model(provider: str, model: str, cfg: dict[str, str], history: lis
     return await call_openai_compatible(cfg, model, history, message, images)
 
 
-def add_usage(user_id: str, usage: dict[str, Any]) -> dict[str, Any]:
+def add_usage(user_id: str, usage: dict[str, Any], provider: str = "", model: str = "") -> dict[str, Any]:
     reported_cost = usage.get("cost")
     known_cost = reported_cost is not None
+    estimated_cost = 0.0
+    estimated = False
     try:
         reported_cost = max(0.0, float(reported_cost)) if known_cost else 0.0
     except (TypeError, ValueError):
         reported_cost = 0.0
         known_cost = False
     with db() as con:
-        con.execute("""INSERT INTO usage_totals(user_id,input_tokens,output_tokens,requests,reported_cost_usd,unpriced_requests)
-        VALUES(?,?,?,?,?,?)
+        if not known_cost and provider and model:
+            price = con.execute(
+                "SELECT input_per_token,output_per_token FROM model_prices WHERE user_id=? AND provider=? AND model=?",
+                (user_id, provider, model)
+            ).fetchone()
+            if price:
+                estimated_cost = max(0.0, float(usage.get("input", 0)) * price["input_per_token"] +
+                                     float(usage.get("output", 0)) * price["output_per_token"])
+                estimated = True
+        con.execute("""INSERT INTO usage_totals(user_id,input_tokens,output_tokens,requests,reported_cost_usd,unpriced_requests,estimated_cost,estimated_requests)
+        VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(user_id) DO UPDATE SET
           input_tokens=input_tokens+excluded.input_tokens,
           output_tokens=output_tokens+excluded.output_tokens,
           requests=requests+1,
           reported_cost_usd=reported_cost_usd+excluded.reported_cost_usd,
-          unpriced_requests=unpriced_requests+excluded.unpriced_requests""",
-        (user_id, usage.get("input", 0), usage.get("output", 0), 1, reported_cost, 0 if known_cost else 1))
-    return {"reported_cost_usd": reported_cost if known_cost else None, "cost_reported_by_provider": known_cost}
+          unpriced_requests=unpriced_requests+excluded.unpriced_requests,
+          estimated_cost=estimated_cost+excluded.estimated_cost,
+          estimated_requests=estimated_requests+excluded.estimated_requests""",
+        (user_id, usage.get("input", 0), usage.get("output", 0), 1, reported_cost,
+         0 if (known_cost or estimated) else 1, estimated_cost, 1 if estimated else 0))
+    return {"cost": reported_cost if known_cost else estimated_cost if estimated else None,
+            "source": "provider" if known_cost else "catalog_estimate" if estimated else "unavailable"}
 
 
 def ensure_config(user_id: str, provider: str) -> dict[str, str]:
@@ -474,7 +498,7 @@ async def api_config(request: Request, user_id: str = ""):
     with db() as con:
         rows = con.execute("SELECT provider,base_url,model FROM provider_configs WHERE user_id=?", (uid,)).fetchall()
         pref = con.execute("SELECT provider,model FROM preferences WHERE user_id=?", (uid,)).fetchone()
-        usage = con.execute("SELECT input_tokens,output_tokens,requests,reported_cost_usd,unpriced_requests FROM usage_totals WHERE user_id=?", (uid,)).fetchone()
+        usage = con.execute("SELECT input_tokens,output_tokens,requests,reported_cost_usd,estimated_cost,estimated_requests,unpriced_requests FROM usage_totals WHERE user_id=?", (uid,)).fetchone()
     configs = {r["provider"]: {"connected": True, "base_url": r["base_url"], "model": r["model"]} for r in rows}
     if pref:
         selected = {"provider": pref["provider"], "model": pref["model"]}
@@ -532,6 +556,20 @@ async def api_models(request: Request, provider: str):
     cfg = ensure_config(uid, provider)
     try:
         models = await provider_models(provider, cfg)
+        # Cache per-token pricing supplied by the gateway's model catalogue.
+        with db() as con:
+            for item in models:
+                pricing = item.get("pricing") or {}
+                try:
+                    input_price = float(pricing["prompt"])
+                    output_price = float(pricing["completion"])
+                    if input_price >= 0 and output_price >= 0:
+                        con.execute("""INSERT INTO model_prices(user_id,provider,model,input_per_token,output_per_token,updated_at)
+                        VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider,model) DO UPDATE SET
+                        input_per_token=excluded.input_per_token,output_per_token=excluded.output_per_token,updated_at=excluded.updated_at""",
+                        (uid, provider, item["id"], input_price, output_price, int(time.time())))
+                except (KeyError, TypeError, ValueError):
+                    continue
         return {"models": models, "source": "provider"}
     except httpx.HTTPStatusError as exc:
         raise HTTPException(exc.response.status_code, f"Не удалось получить список моделей: {exc.response.text[:500]}") from exc
@@ -613,7 +651,7 @@ async def chat(body: ChatIn, request: Request):
     with db() as con:
         con.execute("INSERT INTO messages(chat_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)", (chat_id, uid, "assistant", answer, int(time.time())))
         con.execute("UPDATE chats SET updated_at=? WHERE id=?", (int(time.time()), chat_id))
-    cost_info = add_usage(uid, usage)
+    cost_info = add_usage(uid, usage, body.provider, body.model)
     return {"chat_id": chat_id, "answer": answer, "usage": usage, "cost": cost_info, "files": file_names}
 
 
@@ -684,7 +722,7 @@ async def task_worker() -> None:
             known_costs = [x.get("cost") for x in (usage1, usage2, usage3) if x.get("cost") is not None]
             if known_costs:
                 usage["cost"] = sum(float(x) for x in known_costs)
-            add_usage(task["user_id"], usage)
+            add_usage(task["user_id"], usage, task["provider"], task["model"])
             result = "ПЛАН\n" + plan + "\n\nИТОГ\n" + final_result
             state = "completed"
             with db() as con:
