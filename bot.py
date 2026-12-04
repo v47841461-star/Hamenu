@@ -33,6 +33,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "nexa_ai.sqlite3")))
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ALLOW_LOCAL_DEMO = os.getenv("ALLOW_LOCAL_DEMO", "false").strip().lower() in {"1", "true", "yes"}
 HOSTED_DOMAIN = os.getenv("DOMAIN", "").strip() or "bot-1784633652-7413-ososs.bothost.tech"
 HOSTED_DOMAIN = HOSTED_DOMAIN.removeprefix("https://").removeprefix("http://").strip("/")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip() or f"https://{HOSTED_DOMAIN}"
@@ -684,7 +685,9 @@ async def run_bot_and_server() -> None:
 
         await asyncio.gather(server.serve(), dp.start_polling(bot))
     else:
-        log.warning("BOT_TOKEN не задан: запущен режим локального тестирования без Telegram-авторизации.")
+        if not ALLOW_LOCAL_DEMO:
+            raise RuntimeError("BOT_TOKEN не задан. На публичном хостинге укажите токен Telegram-бота. Для локального теста явно задайте ALLOW_LOCAL_DEMO=true.")
+        log.warning("BOT_TOKEN не задан: разрешён только локальный режим тестирования.")
         await server.serve()
 
 
