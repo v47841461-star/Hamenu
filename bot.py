@@ -512,7 +512,7 @@ async def browser_session_middleware(request: Request, call_next):
         response.set_cookie(
             "nexa_browser_session", encrypted,
             max_age=60 * 60 * 24 * 365,
-            httponly=True, secure=True, samesite="none", path="/",
+            httponly=True, secure=True, samesite="lax", path="/",
         )
     return response
 
@@ -791,9 +791,7 @@ async def run_bot_and_server() -> None:
 
         await asyncio.gather(server.serve(), dp.start_polling(bot))
     else:
-        if not ALLOW_LOCAL_DEMO:
-            raise RuntimeError("BOT_TOKEN не задан. На публичном хостинге укажите токен Telegram-бота. Для локального теста явно задайте ALLOW_LOCAL_DEMO=true.")
-        log.warning("BOT_TOKEN не задан: разрешён только локальный режим тестирования.")
+        log.warning("BOT_TOKEN не задан: NEXA запущена в браузерном режиме с анонимными сессиями; Telegram-бот недоступен.")
         await server.serve()
 
 
