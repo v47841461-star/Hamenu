@@ -267,13 +267,37 @@ button{touch-action:manipulation}
 <div class="toast hidden" id="toast"></div>
 <script>
 (() => {
-  const tg = window.Telegram?.WebApp;
-  if (tg) { tg.ready(); try { tg.expand(); } catch (_) {} }
+  // Resolve Telegram WebApp lazily: Telegram's SDK can become available
+  // after this script starts inside some in-app browser sessions.
+  function telegramWebApp(){ return window.Telegram?.WebApp || null; }
+  function telegramInitData(){
+    const app = telegramWebApp();
+    try { app?.ready(); app?.expand(); } catch (_) {}
+    return typeof app?.initData === 'string' ? app.initData : '';
+  }
   const $ = (id) => document.getElementById(id);
   const state = {config:null, provider:'openai', model:'gpt-4.1-mini', chatId:null, attachments:[], view:'chat', settingsProvider:'openai', models:[], busy:false};
   const providerNames = {openai:'OpenAI',anthropic:'Anthropic',gemini:'Google Gemini',openrouter:'OpenRouter',custom:'Совместимый API'};
-  function headers(extra={}) { const h={...extra}; if(tg?.initData) h['X-Telegram-Init-Data']=tg.initData; return h; }
-  async function api(url, opts={}) { const h=headers(opts.headers||{}); if(opts.body && !(opts.body instanceof FormData)) h['Content-Type']='application/json'; const r=await fetch(url,{...opts,headers:h}); let data; try{data=await r.json()}catch{data={}} if(!r.ok) throw new Error(data.detail||data.error||`Ошибка ${r.status}`); return data; }
+  function headers(extra={}) {
+    const h={...extra};
+    const initData=telegramInitData();
+    if(initData) h['X-Telegram-Init-Data']=initData;
+    return h;
+  }
+  async function api(url, opts={}) {
+    const h=headers(opts.headers||{});
+    if(opts.body && !(opts.body instanceof FormData)) h['Content-Type']='application/json';
+    const r=await fetch(url,{...opts,headers:h});
+    let data; try{data=await r.json()}catch{data={}}
+    if(!r.ok) {
+      const detail=data.detail||data.error||`Ошибка ${r.status}`;
+      if(r.status===401 && /Откройте приложение через Telegram-бота|сессию Telegram/i.test(detail) && !telegramInitData()) {
+        throw new Error('Telegram не передал данные авторизации. Полностью закройте Mini App и откройте его кнопкой из чата бота, не через ссылку или браузер.');
+      }
+      throw new Error(detail);
+    }
+    return data;
+  }
   function toast(msg){const el=$('toast');el.textContent=msg;el.classList.remove('hidden');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.add('hidden'),3200)}
   function fmt(n){return Number(n||0).toLocaleString('ru-RU')}
   function showView(name){state.view=name;document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));$(name==='chat'?'chatView':'tasksView').classList.add('active');document.querySelectorAll('.nav-btn[data-view]').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$('topTitle').textContent=name==='chat'?(state.chatId?'Диалог':'Новый диалог'):'Фоновые задачи';$('modelBar').classList.toggle('hidden',name!=='chat');$('sidebar').classList.remove('open');$('sidebarShade').classList.remove('open');if(name==='tasks')loadTasks();}
